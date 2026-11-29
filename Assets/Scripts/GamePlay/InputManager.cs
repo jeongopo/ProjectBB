@@ -32,7 +32,7 @@ namespace GamePlay
             EnableActionMaps(GetActionMapNames(currentInputState));
         }
 
-`        public void SwitchInputState(InputState newState)
+        public void SwitchInputState(InputState newState)
         {
             if (currentInputState == newState) return;
             if (inputActions == null) return;
