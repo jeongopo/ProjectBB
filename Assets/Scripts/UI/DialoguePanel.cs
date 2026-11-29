@@ -19,7 +19,6 @@ public sealed class DialoguePanel : MonoBehaviour
     private readonly List<TMP_Text> _choiceLabels = new List<TMP_Text>();
     private GamePlay.InputManager _input;
     private InputAction _submit;
-    private InputAction _cancel;
     private InputAction _navigate;
     private InputState _previousState;
     private DataManager _data;
@@ -37,6 +36,9 @@ public sealed class DialoguePanel : MonoBehaviour
     private Image _backdrop;
 
     public bool IsOpen => _advance != null;
+    internal bool IsModal => IsOpen && !_waitingForGameplay;
+    private bool CanReadDialogueInput => _input == null ||
+        (_input.CurrentInputState == InputState.Dialogue && !_input.InputStateChangedThisFrame);
 
     private void Awake()
     {
@@ -44,7 +46,6 @@ public sealed class DialoguePanel : MonoBehaviour
         _data = FindFirstObjectByType<DataManager>();
         InputActionMap map = _input != null ? _input.GetActionMap(InputState.Dialogue) : null;
         _submit = map?.FindAction("Submit");
-        _cancel = map?.FindAction("Cancel");
         _navigate = map?.FindAction("Navigate");
         _bodyPosition = _body.rectTransform.anchoredPosition;
         _bodySize = _body.rectTransform.sizeDelta;
@@ -193,7 +194,7 @@ public sealed class DialoguePanel : MonoBehaviour
 
     private void Update()
     {
-        if (!IsOpen || Time.frameCount == _openedFrame)
+        if (!IsOpen || Time.frameCount == _openedFrame || _input?.InputStateChangedThisFrame == true)
         {
             return;
         }
@@ -209,9 +210,9 @@ public sealed class DialoguePanel : MonoBehaviour
             return;
         }
 
-        if (_cancel?.WasPressedThisFrame() == true)
+        if (!CanReadDialogueInput)
         {
-            Close();
+            _navigationHeld = false;
             return;
         }
 
@@ -250,7 +251,7 @@ public sealed class DialoguePanel : MonoBehaviour
 
     private void Advance(int choice)
     {
-        if (!IsOpen || Time.frameCount == _openedFrame || Time.frameCount == _advancedFrame)
+        if (!IsOpen || !CanReadDialogueInput || Time.frameCount == _openedFrame || Time.frameCount == _advancedFrame)
         {
             return;
         }
