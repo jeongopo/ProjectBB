@@ -9,8 +9,6 @@ using UnityEngine.UI;
 using DataEnumDefines;
 using GamePlay;
 
-// 담기(Plating) 미니게임.
-// ② 주문서 선택 → ③ 격자에서 주문에 필요한 재료를 제한 시간 안에 모두 선택 → 성공/실패
 public class PlatingComponent : CookingComponent
 {
     private enum Phase
@@ -18,14 +16,14 @@ public class PlatingComponent : CookingComponent
         None,
         OrderSelect, // ② 주문서 선택
         Select,      // ③ 격자에서 재료 선택
-        Ending,      // 성공/실패 연출 중 (입력 차단)
+        Ending,
+        Serving,
     }
 
     private class GridSlot
     {
         public string itemID;
-        public bool isAnswer;
-        public bool picked;
+        public int grade;
     }
 
     private static readonly Color CellColor = Color.white;
@@ -36,12 +34,11 @@ public class PlatingComponent : CookingComponent
     private static readonly Color RowTextColor = new Color(0.25f, 0.15f, 0.08f, 1f);
     private static readonly Color RowAimedTextColor = new Color(0.8f, 0.2f, 0.1f, 1f);
 
-    private const float PickedIconAlpha = 0.6f;
+    private const float GuideAlpha = 0.25f;
     private const float HoldMinScale = 0.85f;
     private const float ReadyRefreshInterval = 0.2f;
 
     [Header("Settings")]
-    [SerializeField] private int gridSize = 5;
     [SerializeField] private float holdTime = 0.5f;           // 재료를 고르기 위해 스페이스를 누르고 있어야 하는 시간
     [SerializeField] private float resultDisplayDuration = 1.5f;
     [SerializeField] private float cellSize = 60f;
@@ -88,7 +85,32 @@ public class PlatingComponent : CookingComponent
     private GridSlot[] slots;
     private readonly List<PlatingCellView> cells = new List<PlatingCellView>();
     private int cursor;
-    private int pickedAnswerCount;
+    private readonly Dictionary<string, int> _placedCounts = new Dictionary<string, int>();
+    private readonly List<PlatingCellView> _dishCells = new List<PlatingCellView>();
+    private RectTransform _pickerRoot;
+    private CanvasGroup _pickerFade;
+    private Tween _shuffleTween;
+    private RectTransform _dishRoot;
+    private TMP_Text _goalLabel;
+    private TMP_Text _selectionLabel;
+    private GridSlot[] _dishSlots;
+    private string[] _guides;
+    private GridSlot _held;
+    private PlatingOrder _activeOrder;
+    private int _dishCursor;
+    private int _placedCount;
+    private int _earnedStars;
+    private int _lostStars;
+    private float _overtime;
+    private int _finishedStars;
+    private bool _hasPendingDish;
+    private TMP_Text _serveArrow;
+    private Camera _worldCamera;
+    private RectTransform _canvasRect;
+    private int _openingFrame;
+    private GameClock _clock;
+    private RectTransform _holdGauge;
+    private Canvas _serveCanvas;
 
     private bool holding;
     private float holdTimer;
@@ -123,38 +145,51 @@ public class PlatingComponent : CookingComponent
 
         orders.RemoveAt(index);
 
-        if (phase == Phase.Select && IsSameDish(order.recipe, nowRecipe) && CountOrdersFor(nowRecipe) == 0)
+        if (ReferenceEquals(order, _activeOrder) && (phase == Phase.Select || _hasPendingDish))
         {
-            SystemMessageUI.Show(GetText("STR_UI_Plating_CustomerLeft"));
+            string message = GetText("STR_UI_Plating_CustomerLeft");
+            if (_hasPendingDish)
+            {
+                _hasPendingDish = false;
+                inventory.RemoveItem(nowRecipe.outputItemID, _finishedStars);
+                cookingManager?.HideCompletedItem();
+                if (endingRoutine != null)
+                {
+                    StopCoroutine(endingRoutine);
+                    endingRoutine = null;
+                }
+            }
+            else if (_placedCount > 0)
+            {
+                message += "\n" + GetText("STR_UI_Plating_Discarded");
+            }
+
+            SystemMessageUI.Show(message);
             ResetPlayState();
-            if (orders.Count > 0)
-                EnterOrderSelect();
-            else
-                cookingManager?.CloseCooking();
+            EnterOrderSelect();
             return;
         }
 
-        if (phase != Phase.OrderSelect)
-            return;
-
-        if (orders.Count == 0)
-        {
-            cookingManager?.CloseCooking();
-            return;
-        }
-
-        RebuildOrderRows();
+        RefreshOpenOrderList();
     }
 
-    // 미니게임이 열려 있는 동안 새로 발행된 주문을 목록에 추가한다.
     private void HandleOrderAdded(PlatingOrder order)
     {
         if (orders.Contains(order))
+        {
             return;
+        }
 
         orders.Add(order);
-        if (phase == Phase.OrderSelect)
+        RefreshOpenOrderList();
+    }
+
+    private void RefreshOpenOrderList()
+    {
+        if (phase == Phase.OrderSelect || phase == Phase.Select || phase == Phase.Serving || _hasPendingDish)
+        {
             RebuildOrderRows();
+        }
     }
 
     private void UnsubscribeOrderBoard()
@@ -197,18 +232,33 @@ public class PlatingComponent : CookingComponent
         if (grantTestIngredientsOnOpen)
             GrantTestIngredients();
 
+        _openingFrame = Time.frameCount;
         isPlaying = true;
         lastMoveDir = Vector2Int.zero;
         ResetPlayState();
-        EnterOrderSelect();
-
         if (orders.Count == 0)
+        {
             SystemMessageUI.Show(GetText("STR_UI_Plating_NoOrder"));
+            cookingManager?.CloseCooking();
+            return;
+        }
+
+        _clock = FindFirstObjectByType<GameClock>();
+        if (_clock != null)
+        {
+            _clock.ContinuesDuringPlating = true;
+        }
+        EnterOrderSelect();
     }
 
     public override void OnCookingEnd()
     {
         UnsubscribeOrderBoard();
+        if (_hasPendingDish)
+        {
+            inventory.RemoveItem(nowRecipe.outputItemID, _finishedStars);
+            _hasPendingDish = false;
+        }
         ResetPlayState();
         StopAllCoroutines();
         endingRoutine = null;
@@ -220,6 +270,10 @@ public class PlatingComponent : CookingComponent
 
     private void OnDisable()
     {
+        if (_clock != null)
+        {
+            _clock.ContinuesDuringPlating = false;
+        }
         KillFeedbackTweens();
     }
 
@@ -258,11 +312,18 @@ public class PlatingComponent : CookingComponent
                     readyRefreshTimer = ReadyRefreshInterval;
                     RefreshOrderRows();
                 }
+                RefreshPatience();
                 break;
 
             case Phase.Select:
-                UpdateHold();
                 TickTime();
+                UpdateHold();
+                RefreshPatience();
+                break;
+
+            case Phase.Serving:
+                RefreshPatience();
+                UpdateServeArrow();
                 break;
         }
     }
@@ -293,10 +354,24 @@ public class PlatingComponent : CookingComponent
                 MoveAim(dir);
                 break;
 
+            case Phase.Serving:
+                if (dir.x != 0)
+                {
+                    MoveAim(dir);
+                }
+                break;
+
             case Phase.Select:
                 if (holding)
                     break;
-                cursor = MoveCursor(cursor, gridSize, dir);
+                if (_held == null)
+                {
+                    cursor = MoveCursor(cursor, nowRecipe.difficulty, dir);
+                }
+                else
+                {
+                    _dishCursor = MoveCursor(_dishCursor, nowRecipe.dishSize, dir);
+                }
                 RefreshGridUI();
                 break;
         }
@@ -304,15 +379,31 @@ public class PlatingComponent : CookingComponent
 
     protected override void Interact()
     {
+        if (Time.frameCount == _openingFrame)
+        {
+            return;
+        }
+
         switch (phase)
         {
             case Phase.OrderSelect:
                 TryFire();
                 break;
 
+            case Phase.Serving:
+                ServeDish();
+                break;
+
             case Phase.Select:
-                if (slots[cursor].picked)
+                if (_held != null)
+                {
+                    PlaceHeld();
                     break;
+                }
+                if (holding)
+                {
+                    break;
+                }
                 holding = true;
                 holdTimer = 0f;
                 break;
@@ -334,6 +425,7 @@ public class PlatingComponent : CookingComponent
                 break;
 
             case Phase.Select:
+                DiscardPlate();
                 ResetPlayState();
                 EnterOrderSelect();
                 break;
@@ -345,6 +437,9 @@ public class PlatingComponent : CookingComponent
     private void EnterOrderSelect()
     {
         phase = Phase.OrderSelect;
+        isPlaying = true;
+        _menuOrders.Clear();
+        aimIndex = 0;
         readyRefreshTimer = ReadyRefreshInterval;
 
         SetVisible(plateGridRoot, false);
@@ -375,12 +470,12 @@ public class PlatingComponent : CookingComponent
         }
 
         PlatingOrder order = _menuOrders[aimIndex];
-        if (GetFinishedDishCount(order.recipe) >= CountOrdersFor(order.recipe))
+        if (IsOrderReadyToServe(aimIndex))
             return;
 
-        if (!order.recipe.Validate(gridSize * gridSize, out string error))
+        if (inventory == null || !order.recipe.Validate(out _))
         {
-            Debug.LogError($"PlatingComponent: '{order.recipe.name}' 설정 오류 - {error}");
+            Debug.LogError($"PlatingComponent: '{order.recipe.name}' 설정 또는 인벤토리 연결 오류");
             SystemMessageUI.Show(GetText("STR_UI_Plating_RecipeError"));
             return;
         }
@@ -388,9 +483,9 @@ public class PlatingComponent : CookingComponent
         Dictionary<string, int> shortages = GetShortages(order.recipe);
         if (shortages.Count > 0)
         {
-            KeyValuePair<string, int> first = shortages.First();
-            string textId = shortages.Count > 1 ? "STR_UI_Plating_ShortageMulti" : "STR_UI_Plating_Shortage";
-            SystemMessageUI.Show(string.Format(GetText(textId), GetItemName(first.Key), first.Value, shortages.Count - 1));
+            string format = GetText("STR_UI_Plating_Shortage");
+            SystemMessageUI.Show(string.Join("\n", shortages.Select(entry =>
+                string.Format(format, GetItemName(entry.Key), entry.Value))));
             return;
         }
 
@@ -413,22 +508,18 @@ public class PlatingComponent : CookingComponent
 
     private void RebuildOrderRows()
     {
-        PlatingRecipe previous = aimIndex < _menuOrders.Count ? _menuOrders[aimIndex].recipe : null;
+        PlatingOrder previous = aimIndex < _menuOrders.Count ? _menuOrders[aimIndex] : null;
         _menuOrders.Clear();
-        foreach (PlatingOrder order in orders)
-        {
-            if (!_menuOrders.Exists(menu => IsSameDish(menu.recipe, order.recipe)))
-            {
-                _menuOrders.Add(order);
-            }
-        }
-
-        int previousIndex = _menuOrders.FindIndex(menu => IsSameDish(menu.recipe, previous));
-        aimIndex = previousIndex >= 0 ? previousIndex : Mathf.Clamp(aimIndex, 0, Mathf.Max(0, _menuOrders.Count - 1));
+        _menuOrders.AddRange(orders);
+        aimIndex = Mathf.Max(0, _menuOrders.IndexOf(previous));
 
         foreach (PlatingCellView row in orderRows)
+        {
+            row.gameObject.SetActive(false);
             Destroy(row.gameObject);
+        }
         orderRows.Clear();
+        _patienceGauges.Clear();
 
         if (orderListRoot == null)
             return;
@@ -436,6 +527,7 @@ public class PlatingComponent : CookingComponent
         for (int i = 0; i < _menuOrders.Count; i++)
         {
             PlatingCellView row = CreateCell(orderListRoot, orderRowPrefab);
+            row.gameObject.name = $"OrderRow_{i + 1:00}";
             if (orderRowPrefab == null)
             {
                 row.GetComponent<RectTransform>().sizeDelta = new Vector2(0f, 32f);
@@ -449,6 +541,17 @@ public class PlatingComponent : CookingComponent
                 labelRect.offsetMax = new Vector2(-8f, 0f);
             }
             orderRows.Add(row);
+            GameObject gaugeObject = new GameObject("PatienceGauge", typeof(RectTransform), typeof(Image));
+            RectTransform gaugeRect = gaugeObject.GetComponent<RectTransform>();
+            gaugeRect.SetParent(row.transform, false);
+            gaugeRect.anchorMin = Vector2.zero;
+            gaugeRect.anchorMax = Vector2.right;
+            gaugeRect.offsetMin = new Vector2(4f, 1f);
+            gaugeRect.offsetMax = new Vector2(-4f, 4f);
+            Image gauge = gaugeObject.GetComponent<Image>();
+            gauge.color = new Color(0.64f, 0.37f, 0.1f);
+            gauge.raycastTarget = false;
+            _patienceGauges.Add(gauge);
         }
 
         EnsureVerticalLayout(orderListRoot);
@@ -462,12 +565,19 @@ public class PlatingComponent : CookingComponent
         {
             PlatingRecipe recipe = _menuOrders[i].recipe;
             bool aimed = i == aimIndex;
-            int finished = GetFinishedDishCount(recipe);
-            int requested = CountOrdersFor(recipe);
-            bool ready = finished < requested && GetShortages(recipe).Count == 0;
+            bool servable = IsOrderReadyToServe(i);
+            bool ready = !servable && GetShortages(recipe).Count == 0;
 
-            string text = string.Format(quantityFormat, recipe.DisplayText, finished, requested);
-            if (aimed) text = "▶ " + text;
+            string text = string.Format(quantityFormat, recipe.DisplayText,
+                GetFinishedDishCount(recipe), CountOrdersFor(recipe));
+            if (servable)
+            {
+                text += "  " + GetText("STR_UI_Plating_Servable");
+            }
+            if (aimed)
+            {
+                text = "▶ " + text;
+            }
 
             orderRows[i].Label.text = text;
             orderRows[i].Background.color = ready ? RowReadyColor : RowColor;
@@ -496,10 +606,53 @@ public class PlatingComponent : CookingComponent
         return count;
     }
 
+    private bool IsOrderReadyToServe(int index)
+    {
+        PlatingOrder order = _menuOrders[index];
+        int available = GetFinishedDishCount(order.recipe);
+        if (_hasPendingDish && IsSameDish(_activeOrder.recipe, order.recipe))
+        {
+            if (ReferenceEquals(order, _activeOrder))
+            {
+                return true;
+            }
+            available--;
+        }
+
+        for (int i = 0; i < index && available > 0; i++)
+        {
+            if (IsSameDish(_menuOrders[i].recipe, order.recipe) &&
+                (!_hasPendingDish || !ReferenceEquals(_menuOrders[i], _activeOrder)))
+            {
+                available--;
+            }
+        }
+
+        return available > 0;
+    }
+
+    private void RefreshPatience()
+    {
+        if (orderBoard == null)
+        {
+            return;
+        }
+
+        for (int i = 0; i < orderRows.Count; i++)
+        {
+            CustomerController customer = orderBoard.GetCustomer(_menuOrders[i]);
+            Image gauge = _patienceGauges[i];
+            float ratio = customer != null ? Mathf.Clamp01(customer.PatienceRatio) : 0f;
+            gauge.rectTransform.anchorMax = new Vector2(ratio, 0f);
+        }
+    }
+
+    private readonly List<Image> _patienceGauges = new List<Image>();
+
     private int GetFinishedDishCount(PlatingRecipe recipe)
     {
         return !string.IsNullOrEmpty(recipe.outputItemID) && inventory != null
-            ? inventory.GetCount(recipe.outputItemID, 0)
+            ? inventory.GetCount(recipe.outputItemID)
             : 0;
     }
 
@@ -508,77 +661,87 @@ public class PlatingComponent : CookingComponent
     private void StartPlating(PlatingOrder order)
     {
         ResetPlayState();
-
+        _activeOrder = order;
         nowRecipe = order.recipe;
+        _guides = new string[nowRecipe.dishSize * nowRecipe.dishSize];
+        _dishSlots = new GridSlot[_guides.Length];
+        int guideIndex = 0;
+        foreach (PlatingIngredient ingredient in nowRecipe.ingredients)
+        {
+            for (int i = 0; i < ingredient.count; i++)
+            {
+                _guides[guideIndex++] = ingredient.itemID;
+            }
+        }
 
+        Shuffle(_guides);
         slots = BuildSlots();
-        BuildGrid(plateGridRoot, gridSize, cells);
-        cursor = slots.Length / 2;
-        pickedAnswerCount = 0;
-
-        timeRemaining = nowRecipe.timeLimit;
-        holding = false;
-
-        phase = Phase.Select;
-        SetVisible(orderListRoot, false);
-        inventory?.SetCookingInventoryVisible(false);
         SetVisible(plateGridRoot, true);
+        PrepareBoard();
+        Canvas.ForceUpdateCanvases();
+        BuildGrid(_pickerRoot, nowRecipe.difficulty, cells);
+        BuildGrid(_dishRoot, nowRecipe.dishSize, _dishCells);
+        cursor = 0;
+        timeRemaining = nowRecipe.timeLimit;
+        phase = Phase.Select;
+        inventory?.SetCookingInventoryVisible(false);
         if (timeGaugeImage != null)
+        {
             timeGaugeImage.gameObject.SetActive(nowRecipe.timeLimit > 0f);
+        }
 
         RefreshGridUI();
         RefreshTimeUI();
     }
 
-    // 필요 재료(수량만큼) + 미끼(레시피에 없는 재료, 중복 없음) + 모자라면 물. 위치는 무작위
     private GridSlot[] BuildSlots()
     {
-        int capacity = gridSize * gridSize;
-        List<GridSlot> list = new List<GridSlot>();
-
-        foreach (PlatingIngredient ingredient in nowRecipe.ingredients)
+        int capacity = nowRecipe.difficulty * nowRecipe.difficulty;
+        List<GridSlot> result = new List<GridSlot>(capacity);
+        List<GridSlot> extraGrades = new List<GridSlot>();
+        HashSet<string> needed = new HashSet<string>(nowRecipe.DistinctItemIDs);
+        foreach (string itemId in needed)
         {
-            for (int i = 0; i < ingredient.count; i++)
-                list.Add(new GridSlot { itemID = ingredient.itemID, isAnswer = true });
+            List<int> grades = inventory.GetOwnedGrades(itemId);
+            for (int i = 0; i < grades.Count; i++)
+            {
+                GridSlot slot = new GridSlot { itemID = itemId, grade = grades[i] };
+                if (i == 0)
+                {
+                    result.Add(slot);
+                }
+                else
+                {
+                    extraGrades.Add(slot);
+                }
+            }
         }
 
-        HashSet<string> neededIDs = new HashSet<string>(nowRecipe.DistinctItemIDs);
-        List<string> baitPool = new List<string>();
-        Dictionary<string, DataStorage.Item> itemRows = dataManager != null ? dataManager.dataStorage?.ItemData : null;
+        extraGrades.Sort((first, second) => second.grade.CompareTo(first.grade));
+        result.AddRange(extraGrades.Take(capacity - result.Count));
+
+        var itemRows = dataManager?.dataStorage?.ItemData;
         if (itemRows != null)
         {
-            HashSet<string> answerIcons = new HashSet<string>();
-            foreach (string itemId in neededIDs)
+            List<string> bait = itemRows
+                .Where(row => !needed.Contains(row.Key) && row.Key != waterItemID &&
+                    row.Value.ICONPATH?.StartsWith("Cooking/Ingredients/", System.StringComparison.OrdinalIgnoreCase) == true)
+                .Select(row => row.Key).ToList();
+            Shuffle(bait);
+            foreach (string itemId in bait.Take(capacity - result.Count))
             {
-                if (itemRows.TryGetValue(itemId, out DataStorage.Item item) && !string.IsNullOrEmpty(item.ICONPATH))
-                {
-                    answerIcons.Add(item.ICONPATH);
-                }
-            }
-
-            // 원재료 아이콘을 재사용하는 손질 재료와 원재료를 한 격자에 내면 구분할 수 없다.
-            foreach (KeyValuePair<string, DataStorage.Item> row in itemRows)
-            {
-                if (!neededIDs.Contains(row.Key) && row.Key != waterItemID && !answerIcons.Contains(row.Value.ICONPATH))
-                {
-                    baitPool.Add(row.Key);
-                }
+                List<int> grades = inventory.GetOwnedGrades(itemId);
+                result.Add(new GridSlot { itemID = itemId, grade = grades.Count > 0 ? grades[Random.Range(0, grades.Count)] : 0 });
             }
         }
-        Shuffle(baitPool);
 
-        foreach (string baitID in baitPool)
+        while (result.Count < capacity)
         {
-            if (list.Count >= capacity)
-                break;
-            list.Add(new GridSlot { itemID = baitID });
+            result.Add(new GridSlot { itemID = waterItemID });
         }
 
-        while (list.Count < capacity)
-            list.Add(new GridSlot { itemID = waterItemID });
-
-        Shuffle(list);
-        return list.ToArray();
+        Shuffle(result);
+        return result.ToArray();
     }
 
     private void UpdateHold()
@@ -593,7 +756,10 @@ public class PlatingComponent : CookingComponent
         }
 
         holdTimer += Time.deltaTime;
-        float t = Mathf.Clamp01(holdTimer / holdTime);
+        float t = Mathf.Clamp01(holdTimer / Mathf.Max(0.01f, holdTime));
+        _holdGauge.SetParent(cells[cursor].transform, false);
+        _holdGauge.anchorMax = new Vector2(t, 0f);
+        _holdGauge.gameObject.SetActive(true);
         SetCellScale(cursor, Mathf.Lerp(1f, HoldMinScale, t));
 
         if (holdTimer >= holdTime)
@@ -608,6 +774,11 @@ public class PlatingComponent : CookingComponent
         holding = false;
         holdTimer = 0f;
         SetCellScale(cursor, 1f);
+        if (_holdGauge != null)
+        {
+            _holdGauge.gameObject.SetActive(false);
+            _holdGauge.SetParent(_pickerRoot, false);
+        }
     }
 
     private void SetCellScale(int index, float scale)
@@ -619,54 +790,106 @@ public class PlatingComponent : CookingComponent
     private void ResolvePick()
     {
         GridSlot slot = slots[cursor];
-        if (slot.picked)
-            return;
-
-        if (!slot.isAnswer)
+        if (!inventory.RemoveItem(slot.itemID, slot.grade))
         {
-            RegisterMistake();
+            SystemMessageUI.Show(GetText("STR_UI_Plating_NotOwned"));
             return;
         }
 
-        slot.picked = true;
-        pickedAnswerCount++;
-        RefreshGridUI();
+        _placedCounts.TryGetValue(slot.itemID, out int placed);
+        if (placed >= nowRecipe.GetRequiredCount(slot.itemID))
+        {
+            if (nowRecipe.timeLimit > 0f)
+            {
+                timeRemaining = Mathf.Max(0f, timeRemaining - nowRecipe.mistakePenalty);
+            }
+            int missedSlot = cursor;
+            ShufflePicker();
+            PlayWrongFeedback(missedSlot);
+            RefreshTimeUI();
+            return;
+        }
 
-        if (pickedAnswerCount >= nowRecipe.TotalIngredientCount)
-            Succeed();
+        _held = slot;
+        _dishCursor = Random.Range(0, _dishSlots.Length);
+        RefreshGridUI();
     }
 
-    // 오답: 제한 시간만 줄어들고 화면이 흔들리며 붉게 깜빡인다
-    private void RegisterMistake()
+    private void PlaceHeld()
     {
-        if (nowRecipe.timeLimit > 0f)
-            timeRemaining = Mathf.Max(0f, timeRemaining - nowRecipe.mistakePenalty);
+        if (_dishSlots[_dishCursor] != null)
+        {
+            SystemMessageUI.Show(GetText("STR_UI_Plating_Occupied"));
+            return;
+        }
 
-        PlayWrongFeedback(cursor);
-        RefreshTimeUI();
+        _dishSlots[_dishCursor] = _held;
+        _placedCounts.TryGetValue(_held.itemID, out int placed);
+        _placedCounts[_held.itemID] = placed + 1;
+        _placedCount++;
+        _earnedStars += _held.grade;
+        if (_guides[_dishCursor] == _held.itemID)
+        {
+            _earnedStars++;
+        }
 
-        if (nowRecipe.timeLimit > 0f && timeRemaining <= 0f)
-            Fail();
+        _held = null;
+        ShufflePicker();
+        if (_placedCount == nowRecipe.TotalIngredientCount)
+        {
+            Succeed();
+        }
+    }
+
+    private void ShufflePicker()
+    {
+        slots = BuildSlots();
+        cursor = Random.Range(0, slots.Length);
+        RefreshGridUI();
+
+        _shuffleTween?.Kill();
+        _pickerFade.alpha = 0.4f;
+        _shuffleTween = _pickerFade.DOFade(1f, 0.15f).SetLink(gameObject);
     }
 
     private void TickTime()
     {
         if (nowRecipe.timeLimit <= 0f)
+        {
             return;
+        }
 
-        timeRemaining = Mathf.Max(0f, timeRemaining - Time.deltaTime);
+        float elapsed = Time.deltaTime;
+        _overtime += Mathf.Max(0f, elapsed - timeRemaining);
+        timeRemaining = Mathf.Max(0f, timeRemaining - elapsed);
+        int lost = Mathf.FloorToInt(_overtime / nowRecipe.decayInterval);
+        if (_lostStars != lost)
+        {
+            _lostStars = lost;
+            RefreshGoal();
+        }
         RefreshTimeUI();
-
-        if (timeRemaining <= 0f)
-            Fail();
     }
-
-    // ───────────────────────── 결과 ─────────────────────────
 
     private void Succeed()
     {
-        if (inventory == null || !inventory.TryCraft(nowRecipe))
+        int stars = Mathf.Max(0, _earnedStars - _lostStars);
+        if (nowRecipe.timeLimit <= 0f || timeRemaining > 0f)
         {
+            stars++;
+        }
+        if (inventory == null || !inventory.TryAddItem(nowRecipe.outputItemID, 1, stars))
+        {
+            if (inventory != null)
+            {
+                foreach (GridSlot slot in _dishSlots)
+                {
+                    if (slot != null)
+                    {
+                        inventory.TryAddItem(slot.itemID, 1, slot.grade);
+                    }
+                }
+            }
             GameAudio.Play(SoundCue.CookingMiss);
             BeginEnding();
             SystemMessageUI.Show(GetText("STR_Prep_CannotStore"));
@@ -676,20 +899,16 @@ public class PlatingComponent : CookingComponent
 
         GameAudio.Play(SoundCue.CookingSuccess);
         BeginEnding();
+        _finishedStars = stars;
+        _hasPendingDish = orderBoard != null;
+        string result = $"★ {stars}";
+        RefreshOrderRows();
+        _goalLabel.text = result;
 
-        if (cookingManager?.ShowCompletedItem(nowRecipe.outputItemID, nowRecipe.DisplayText) != true)
+        if (cookingManager?.ShowCompletedItem(nowRecipe.outputItemID, nowRecipe.DisplayText, stars: stars) != true)
         {
             SystemMessageUI.Show(GetText("STR_UI_Plating_Success"));
         }
-        endingRoutine = StartCoroutine(EndingRoutine());
-    }
-
-    private void Fail()
-    {
-        GameAudio.Play(SoundCue.CookingMiss);
-        BeginEnding();
-
-        SystemMessageUI.Show(GetText("STR_UI_Plating_Fail"));
         endingRoutine = StartCoroutine(EndingRoutine());
     }
 
@@ -709,20 +928,121 @@ public class PlatingComponent : CookingComponent
         yield return new WaitForSeconds(resultDisplayDuration);
         endingRoutine = null;
 
-        ResetPlayState();
+        if (_hasPendingDish)
+        {
+            cookingManager.HideCompletedItem();
+            SetVisible(plateGridRoot, false);
+            if (timeGaugeImage != null)
+            {
+                timeGaugeImage.gameObject.SetActive(false);
+            }
+            phase = Phase.Serving;
+            isPlaying = true;
+            aimIndex = Random.Range(0, _menuOrders.Count);
+            RefreshOrderRows();
+            CreateServeArrow();
+            UpdateServeArrow();
+            yield break;
+        }
+
         cookingManager?.CloseCooking();
+    }
+
+    private void ServeDish()
+    {
+        CustomerController customer = orderBoard.GetCustomer(_menuOrders[aimIndex]);
+        if (customer == null)
+        {
+            return;
+        }
+
+        if (!IsSameDish(_menuOrders[aimIndex].recipe, nowRecipe))
+        {
+            customer.RejectPlatedDish();
+            return;
+        }
+
+        _hasPendingDish = false;
+        phase = Phase.Ending;
+        if (customer.TryServeOrder(_finishedStars))
+        {
+            cookingManager?.CloseCooking();
+            return;
+        }
+
+        _hasPendingDish = true;
+        phase = Phase.Serving;
+    }
+
+    private void CreateServeArrow()
+    {
+        _serveCanvas = orderListRoot.GetComponentInParent<Canvas>().rootCanvas;
+        _canvasRect = (RectTransform)_serveCanvas.transform;
+        _worldCamera = Camera.main;
+        GameObject arrow = new GameObject("ServeIndicator", typeof(RectTransform));
+        arrow.transform.SetParent(_canvasRect, false);
+        _serveArrow = arrow.AddComponent<TextMeshProUGUI>();
+        _serveArrow.text = "▼";
+        _serveArrow.color = CursorColor;
+        _serveArrow.fontSize = 24f;
+        _serveArrow.alignment = TextAlignmentOptions.Center;
+        _serveArrow.raycastTarget = false;
+    }
+
+    private void UpdateServeArrow()
+    {
+        if (_serveArrow == null || _worldCamera == null || _menuOrders.Count == 0)
+        {
+            return;
+        }
+
+        CustomerController customer = orderBoard.GetCustomer(_menuOrders[aimIndex]);
+        if (customer != null)
+        {
+            Vector3 position = customer.transform.position + Vector3.up;
+            Vector2 screen = _worldCamera.WorldToScreenPoint(position);
+            Camera eventCamera = _serveCanvas.renderMode == RenderMode.ScreenSpaceOverlay ? null : _serveCanvas.worldCamera;
+            if (RectTransformUtility.ScreenPointToLocalPointInRectangle(_canvasRect, screen, eventCamera, out Vector2 local))
+            {
+                _serveArrow.rectTransform.anchoredPosition = local;
+            }
+        }
+    }
+
+    private void DiscardPlate()
+    {
+        if (_placedCount > 0)
+        {
+            SystemMessageUI.Show(GetText("STR_UI_Plating_Discarded"));
+        }
     }
 
     private void ResetPlayState()
     {
         KillFeedbackTweens();
+        CancelHold();
 
+        if (_serveArrow != null)
+        {
+            Destroy(_serveArrow.gameObject);
+            _serveArrow = null;
+        }
         nowRecipe = null;
         slots = null;
         holding = false;
         holdTimer = 0f;
         timeRemaining = 0f;
-        pickedAnswerCount = 0;
+        if (_held != null)
+        {
+            inventory?.TryAddItem(_held.itemID, 1, _held.grade);
+        }
+        _held = null;
+        _activeOrder = null;
+        _placedCounts.Clear();
+        _placedCount = 0;
+        _earnedStars = 0;
+        _lostStars = 0;
+        _overtime = 0f;
 
         if (boardImage != null)
             boardImage.color = Color.white;
@@ -740,11 +1060,94 @@ public class PlatingComponent : CookingComponent
             GridSlot slot = slots[i];
             PlatingCellView cell = cells[i];
 
-            SetIcon(cell, slot.itemID, slot.picked ? PickedIconAlpha : 1f);
-            cell.Label.text = string.Empty;
-            cell.SetCheck(slot.picked);
-            ApplyCursor(cell, phase == Phase.Select && i == cursor);
+            SetIcon(cell, slot.itemID, 1f);
+            cell.Label.text = $"★{slot.grade} ×{inventory.GetCount(slot.itemID, slot.grade)}";
+            cell.SetCheck(false);
+            ApplyCursor(cell, phase == Phase.Select && _held == null && i == cursor);
         }
+
+        for (int i = 0; i < _dishCells.Count; i++)
+        {
+            GridSlot placed = _dishSlots[i];
+            PlatingCellView cell = _dishCells[i];
+            bool aimed = phase == Phase.Select && _held != null && i == _dishCursor;
+            SetIcon(cell, placed?.itemID ?? _guides[i], placed != null ? 1f : GuideAlpha);
+            cell.Label.text = placed == null ? string.Empty : $"★{placed.grade}";
+            cell.SetCheck(placed != null && placed.itemID == _guides[i]);
+            ApplyCursor(cell, aimed);
+        }
+
+        GridSlot selection = _held ?? slots[cursor];
+        _selectionLabel.text = phase == Phase.Select
+            ? $"{GetItemName(selection.itemID)}  ★{selection.grade}"
+            : string.Empty;
+        RefreshGoal();
+        RefreshOrderRows();
+    }
+
+    private void RefreshGoal()
+    {
+        string ingredients = string.Join("  ·  ", nowRecipe.ingredients.Select(ingredient =>
+        {
+            _placedCounts.TryGetValue(ingredient.itemID, out int placed);
+            return $"{GetItemName(ingredient.itemID)} {placed}/{ingredient.count}";
+        }));
+        _goalLabel.text = $"★ {Mathf.Max(0, _earnedStars - _lostStars)}   {ingredients}";
+    }
+
+    private void PrepareBoard()
+    {
+        if (_pickerRoot != null)
+        {
+            return;
+        }
+
+        GridLayoutGroup oldGrid = plateGridRoot.GetComponent<GridLayoutGroup>();
+        if (oldGrid != null)
+        {
+            oldGrid.enabled = false;
+        }
+
+        _pickerRoot = CreateBoardRegion("IngredientGrid", new Vector2(0f, 0.1f), new Vector2(0.55f, 0.85f));
+        _dishRoot = CreateBoardRegion("DishGrid", new Vector2(0.55f, 0.1f), new Vector2(1f, 0.85f));
+        RectTransform goal = CreateBoardRegion("GoalLabel", new Vector2(0f, 0.85f), Vector2.one);
+        _goalLabel = goal.gameObject.AddComponent<TextMeshProUGUI>();
+        _goalLabel.fontSize = 16f;
+        _goalLabel.alignment = TextAlignmentOptions.Center;
+        _goalLabel.color = RowTextColor;
+        _goalLabel.raycastTarget = false;
+
+        _pickerFade = _pickerRoot.gameObject.AddComponent<CanvasGroup>();
+        RectTransform selection = CreateBoardRegion("SelectedIngredientLabel", Vector2.zero, new Vector2(1f, 0.1f));
+        _selectionLabel = selection.gameObject.AddComponent<TextMeshProUGUI>();
+        _selectionLabel.fontSize = 16f;
+        _selectionLabel.alignment = TextAlignmentOptions.Center;
+        _selectionLabel.color = RowTextColor;
+        _selectionLabel.raycastTarget = false;
+
+        GameObject holdObject = new GameObject("HoldGauge", typeof(RectTransform), typeof(Image));
+        _holdGauge = holdObject.GetComponent<RectTransform>();
+        _holdGauge.SetParent(_pickerRoot, false);
+        _holdGauge.anchorMin = Vector2.zero;
+        _holdGauge.anchorMax = Vector2.zero;
+        _holdGauge.offsetMin = Vector2.zero;
+        _holdGauge.offsetMax = new Vector2(0f, 3f);
+        Image holdImage = holdObject.GetComponent<Image>();
+        holdImage.color = CursorColor;
+        holdImage.raycastTarget = false;
+        holdObject.SetActive(false);
+    }
+
+    private RectTransform CreateBoardRegion(string regionName, Vector2 anchorMin, Vector2 anchorMax)
+    {
+        GameObject region = new GameObject(regionName, typeof(RectTransform));
+        RectTransform rect = region.GetComponent<RectTransform>();
+        rect.SetParent(plateGridRoot, false);
+        rect.anchorMin = anchorMin;
+        rect.anchorMax = anchorMax;
+        rect.offsetMin = Vector2.zero;
+        rect.offsetMax = Vector2.zero;
+        return rect;
     }
 
     private void RefreshTimeUI()
@@ -764,7 +1167,7 @@ public class PlatingComponent : CookingComponent
 
     private void PlayWrongFeedback(int cellIndex)
     {
-        KillFeedbackTweens();
+        ClearWrongFeedback();
 
         if (plateGridRoot != null)
         {
@@ -789,6 +1192,13 @@ public class PlatingComponent : CookingComponent
     // 흔들림 도중에 끝나도 격자가 제자리로 돌아오도록 완료 처리(complete)로 정리한다
     private void KillFeedbackTweens()
     {
+        _shuffleTween?.Kill(true);
+        _shuffleTween = null;
+        ClearWrongFeedback();
+    }
+
+    private void ClearWrongFeedback()
+    {
         if (shakeTween != null && shakeTween.IsActive())
             shakeTween.Kill(true);
         shakeTween = null;
@@ -808,6 +1218,11 @@ public class PlatingComponent : CookingComponent
 
     private Sprite GetIconSprite(string itemID)
     {
+        if (string.IsNullOrEmpty(itemID))
+        {
+            return null;
+        }
+
         if (iconCache.TryGetValue(itemID, out Sprite cached))
             return cached;
 
@@ -845,7 +1260,7 @@ public class PlatingComponent : CookingComponent
         if (dataManager != null && dataManager.dataStorage?.ItemData != null
             && dataManager.dataStorage.ItemData.TryGetValue(itemID, out DataStorage.Item item))
         {
-            return item.NAME;
+            return string.IsNullOrEmpty(item.DISPLAY_NAME) ? item.NAME : GetText(item.DISPLAY_NAME);
         }
 
         return itemID;
@@ -862,7 +1277,10 @@ public class PlatingComponent : CookingComponent
     private void BuildGrid(RectTransform root, int size, List<PlatingCellView> targetCells)
     {
         foreach (PlatingCellView cell in targetCells)
+        {
+            cell.gameObject.SetActive(false);
             Destroy(cell.gameObject);
+        }
         targetCells.Clear();
 
         if (root == null)
@@ -871,7 +1289,9 @@ public class PlatingComponent : CookingComponent
         GridLayoutGroup grid = root.GetComponent<GridLayoutGroup>();
         if (grid == null)
             grid = root.gameObject.AddComponent<GridLayoutGroup>();
-        grid.cellSize = new Vector2(cellSize, cellSize);
+        float fit = Mathf.Min(root.rect.width, root.rect.height) / size - 4f;
+        float fittedCellSize = Mathf.Min(cellSize, Mathf.Max(12f, fit));
+        grid.cellSize = new Vector2(fittedCellSize, fittedCellSize);
         grid.spacing = new Vector2(4f, 4f);
         grid.startCorner = GridLayoutGroup.Corner.UpperLeft;
         grid.startAxis = GridLayoutGroup.Axis.Horizontal;
@@ -880,7 +1300,11 @@ public class PlatingComponent : CookingComponent
         grid.constraintCount = size;
 
         for (int i = 0; i < size * size; i++)
-            targetCells.Add(CreateCell(root, cellPrefab));
+        {
+            PlatingCellView cell = CreateCell(root, cellPrefab);
+            cell.gameObject.name = $"PlatingCell_{i + 1:00}";
+            targetCells.Add(cell);
+        }
     }
 
     private void EnsureVerticalLayout(RectTransform root)
@@ -993,13 +1417,20 @@ public class PlatingComponent : CookingComponent
 
         List<PlatingRecipe> recipes = new List<PlatingRecipe>();
         foreach (DataStorage.Recipe_Combine row in rows.Take(dataOrderCount))
-            recipes.Add(ToPlatingRecipe(row));
+        {
+            PlatingRecipe recipe = ToPlatingRecipe(row);
+            if (recipe != null)
+            {
+                recipes.Add(recipe);
+            }
+        }
         return recipes;
     }
 
     private PlatingRecipe ToPlatingRecipe(DataStorage.Recipe_Combine row)
     {
-        return PlatingRecipe.FromRecipeRow(row, defaultTimeLimit, defaultMistakePenalty);
+        PlatingRecipe recipe = PlatingRecipe.FromRecipeRow(row, defaultTimeLimit, defaultMistakePenalty);
+        return recipe.ApplySettings(dataManager?.dataStorage) ? recipe : null;
     }
 
     // 테스트용: 주문에 필요한 재료를 인벤토리에 지급

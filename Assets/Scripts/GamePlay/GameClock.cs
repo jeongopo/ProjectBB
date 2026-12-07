@@ -64,6 +64,8 @@ namespace GamePlay
         private bool _isDayEnded;
         private float _speedMultiplier = 1f;
 
+        internal bool ContinuesDuringPlating { get; set; }
+
         public int Day => _day;
         public int TotalMinutes => (int)_totalMinutes;
         public int Hour => TotalMinutes / MinutesPerHour;
@@ -216,7 +218,7 @@ namespace GamePlay
                 return true;
             }
 
-            if (_pauseDuringMinigame && _inputManager != null && _inputManager.CurrentInputState == InputState.Minigame)
+            if (_pauseDuringMinigame && !ContinuesDuringPlating && _inputManager != null && _inputManager.CurrentInputState == InputState.Minigame)
             {
                 return true;
             }

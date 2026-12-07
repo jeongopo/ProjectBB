@@ -460,6 +460,22 @@
     <BODY>오래 조리해서 새까맣게 타 버렸다. 먹을 수 없다.</BODY>
   </Row>
   <Row>
+    <ID>STR_UI_Plating_NotOwned</ID>
+    <BODY>우리에게 그런 재료는 없습니다.</BODY>
+  </Row>
+  <Row>
+    <ID>STR_UI_Plating_Occupied</ID>
+    <BODY>이미 재료가 놓인 자리입니다.</BODY>
+  </Row>
+  <Row>
+    <ID>STR_UI_Plating_Servable</ID>
+    <BODY>서빙 가능</BODY>
+  </Row>
+  <Row>
+    <ID>STR_UI_Plating_Discarded</ID>
+    <BODY>접시에 놓은 재료를 버렸습니다.</BODY>
+  </Row>
+  <Row>
     <ID>STR_UI_Confirm</ID>
     <BODY>확인</BODY>
   </Row>

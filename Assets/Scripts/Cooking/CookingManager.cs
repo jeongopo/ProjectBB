@@ -174,7 +174,10 @@ public class CookingManager : MonoBehaviour
         GameAudio.Play(SoundCue.PanelOpen);
 
         currentComponent.InitCooking();
-        OpenIngredientInventory(type);
+        if (currentComponent != null)
+        {
+            OpenIngredientInventory(type);
+        }
     }
 
     private void OpenIngredientInventory(CookingType type)
@@ -236,16 +239,18 @@ public class CookingManager : MonoBehaviour
 
     internal string CompletePreparation(ENUMGRADE grade) => _preparation?.Complete(grade);
 
-    internal bool ShowCompletedItem(string itemId, string fallbackName = null, Sprite grade = null)
+    internal bool ShowCompletedItem(string itemId, string fallbackName = null, Sprite grade = null, int? stars = null)
     {
         if (_completedItem == null || _dataManager == null)
         {
             return false;
         }
 
-        _completedItem.Show(_dataManager.dataStorage, itemId, fallbackName, grade);
+        _completedItem.Show(_dataManager.dataStorage, itemId, fallbackName, grade, stars);
         return true;
     }
+
+    internal void HideCompletedItem() => _completedItem?.Hide();
 
     internal void FinishPreparationRound()
     {

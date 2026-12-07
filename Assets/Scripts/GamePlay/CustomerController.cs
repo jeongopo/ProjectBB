@@ -176,16 +176,41 @@ namespace GamePlay
                 return;
             }
 
-            if (_orderBoard.TryServe(this) == ServeResult.Success)
+            if (!TryServeOrder())
             {
-                Order = null;
-                OnOrderChanged?.Invoke();
-                _regular?.RecordServed();
-                BeginEating();
+                PlayRejectFeedback();
+            }
+        }
+
+        internal bool TryServeOrder(int? grade = null)
+        {
+            if (State != CustomerState.Seated || _orderBoard == null || Order == null ||
+                _orderBoard.TryServe(this, grade) != ServeResult.Success)
+            {
+                return false;
+            }
+
+            Order = null;
+            OnOrderChanged?.Invoke();
+            _regular?.RecordServed();
+            BeginEating();
+            return true;
+        }
+
+        internal void RejectPlatedDish()
+        {
+            PlayRejectFeedback();
+            if (IsRegular)
+            {
                 return;
             }
 
-            PlayRejectFeedback();
+            _remainingPatienceMinutes--;
+            OnPatienceChanged?.Invoke(Mathf.Clamp01(PatienceRatio));
+            if (_remainingPatienceMinutes <= 0)
+            {
+                Leave();
+            }
         }
 
         private void OnDestroy()

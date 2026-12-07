@@ -23,8 +23,48 @@ public class PlatingRecipe
     public List<PlatingIngredient> ingredients = new List<PlatingIngredient>();
 
     [UnityEngine.Header("minigame_plating.txt")]
-    public float timeLimit = 30f;        // 0이면 시간 제한 없음. 시간이 다 되면 실패
-    public float mistakePenalty = 3f;    // 오답 1회당 줄어드는 제한 시간(초)
+    public float timeLimit = 30f;
+    public float mistakePenalty = 3f;
+    public float decayInterval = 5f;
+    public int difficulty = 3;
+    public int dishSize = 3;
+
+    internal bool ApplySettings(DataStorage data)
+    {
+        var rows = data?.Minigame_PlatingData;
+        if (rows == null)
+        {
+            return false;
+        }
+
+        DataStorage.Minigame_Plating settings = null;
+        foreach (DataStorage.Minigame_Plating row in rows.Values)
+        {
+            if (row.NAME != name)
+            {
+                continue;
+            }
+
+            if (settings != null)
+            {
+                return false;
+            }
+
+            settings = row;
+        }
+
+        if (settings == null)
+        {
+            return false;
+        }
+
+        timeLimit = settings.TIME_LIMIT;
+        mistakePenalty = settings.MISTAKE_PENALTY;
+        decayInterval = settings.DECAY_INTERVAL;
+        difficulty = settings.DIFFICULTY;
+        dishSize = settings.DISH_SLOT;
+        return Validate(out _);
+    }
 
     public string DisplayText => string.IsNullOrEmpty(displayName) ? name : displayName;
 
@@ -70,7 +110,7 @@ public class PlatingRecipe
 
     public IEnumerable<string> DistinctItemIDs => ingredients.Select(i => i.itemID).Distinct();
 
-    public bool Validate(int gridCapacity, out string error)
+    public bool Validate(out string error)
     {
         int total = TotalIngredientCount;
 
@@ -78,10 +118,12 @@ public class PlatingRecipe
             error = "재료가 비어 있거나 수량이 0 이하입니다.";
         else if (total > MaxTotalIngredients)
             error = $"재료 총 개수({total})가 최대치({MaxTotalIngredients})를 넘습니다.";
-        else if (total > gridCapacity)
-            error = $"재료 총 개수({total})가 격자 칸 수({gridCapacity})보다 많습니다.";
-        else if (timeLimit < 0f || mistakePenalty < 0f)
-            error = "time_limit 과 mistake_penalty 는 0 이상이어야 합니다.";
+        else if (difficulty < 2 || difficulty > 5 || dishSize < 2 || dishSize > 5)
+            error = "재료 선택기와 접시의 한 변은 2~5여야 합니다.";
+        else if (total > dishSize * dishSize || DistinctItemIDs.Count() > difficulty * difficulty)
+            error = "레시피의 재료를 표시할 슬롯이 부족합니다.";
+        else if (timeLimit < 0f || (timeLimit > 0f && (mistakePenalty < 0f || decayInterval < 1f)))
+            error = "제한 시간, 실수 페널티 또는 감산 간격이 잘못되었습니다.";
         else
             error = null;
 
