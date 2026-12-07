@@ -1,16 +1,78 @@
 name: PC Package
 
 on:
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Set an explicit version (e.g. 1.1.0), or leave blank to increment the last successful package patch number.'
+        type: string
+        required: false
+
+concurrency:
+  group: pc-package-${{ github.ref }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
 
 jobs:
+  version:
+    name: Select package version
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      value: ${{ steps.version.outputs.value }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve next version
+        id: version
+        shell: bash
+        env:
+          REQUESTED_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          number='(0|[1-9][0-9]*)'
+          pattern="^${number}[.]${number}[.]${number}$"
+          latest=$(git ls-remote --tags --refs origin 'pc-v*' |
+            awk -F 'refs/tags/pc-v' -v pattern="$pattern" '$2 ~ pattern { print $2 }' |
+            sort -V | tail -n 1)
+
+          if [[ -n "$REQUESTED_VERSION" ]]; then
+            version=$REQUESTED_VERSION
+            if [[ ! "$version" =~ $pattern ]]; then
+              echo '::error::Enter a numeric package version such as 1.1.0.'
+              exit 1
+            fi
+            if [[ -n "$latest" ]] && ! printf '%s\n' "$latest" "$version" | sort -V -c -u; then
+              echo "::error::The requested version must be higher than $latest."
+              exit 1
+            fi
+          else
+            base=$latest
+            if [[ -z "$base" ]]; then
+              base=$(awk '$1 == "bundleVersion:" { print $2 }' ProjectSettings/ProjectSettings.asset)
+              if [[ "$base" =~ ^${number}\.${number}$ ]]; then
+                base="$base.0"
+              fi
+              if [[ ! "$base" =~ $pattern ]]; then
+                echo '::error::Set a numeric version in Unity Player Settings or enter one when running PC Package.'
+                exit 1
+              fi
+            fi
+            IFS=. read -r major minor patch <<< "$base"
+            version="$major.$minor.$((patch + 1))"
+          fi
+
+          echo "value=$version" >> "$GITHUB_OUTPUT"
+
   build:
     name: Build main for Windows x64
-    if: github.ref == 'refs/heads/main'
+    needs: version
     uses: ./.github/workflows/build.yml
+    with:
+      package_version: ${{ needs.version.outputs.value }}
     secrets:
       UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
       UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
@@ -20,6 +82,8 @@ jobs:
     name: Package Windows x64 player
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
 
     steps:
       - name: Download the successful Windows build
@@ -31,18 +95,18 @@ jobs:
       - name: Create Windows package
         id: archive
         shell: bash
-        working-directory: windows-build
         env:
-          BUILD_SHA: ${{ github.sha }}
+          PROJECT_VERSION: ${{ needs.build.outputs.project_version }}
         run: |
           set -euo pipefail
-          if [[ -z "$(find . -type d -name '*_Data' -print -quit)" || -z "$(find . -type f -name '*.exe' -print -quit)" ]]; then
-            echo '::error::The Windows build is missing the player executable or its data directory.'
+          player=$(find windows-build -type f -name 'ProjectBB.exe' -print -quit)
+          if [[ -z "$player" || ! -d "$(dirname "$player")/ProjectBB_Data" ]]; then
+            echo '::error::The Windows build is missing ProjectBB.exe or ProjectBB_Data.'
             exit 1
           fi
 
-          package_name="ProjectBB-Windows-x64-${BUILD_SHA:0:8}"
-          zip -q -r "../${package_name}.zip" .
+          package_name="ProjectBB-v${PROJECT_VERSION}-Windows-x64"
+          (cd "$(dirname "$player")" && zip -q -r "$GITHUB_WORKSPACE/${package_name}.zip" .)
           echo "name=$package_name" >> "$GITHUB_OUTPUT"
 
       - name: Upload Windows package
@@ -53,3 +117,15 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
+
+      - name: Checkout the packaged revision
+        uses: actions/checkout@v4
+        with:
+          path: release-source
+
+      - name: Record successful package version
+        shell: bash
+        working-directory: release-source
+        env:
+          PROJECT_VERSION: ${{ needs.build.outputs.project_version }}
+        run: git push origin "HEAD:refs/tags/pc-v${PROJECT_VERSION}"

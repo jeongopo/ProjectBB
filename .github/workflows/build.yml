@@ -7,6 +7,12 @@ on:
     branches: [main]
   workflow_dispatch: {}
   workflow_call:
+    inputs:
+      package_version:
+        type: string
+    outputs:
+      project_version:
+        value: ${{ jobs.build.outputs.project_version }}
     secrets:
       UNITY_LICENSE:
         required: true
@@ -19,6 +25,8 @@ jobs:
   build:
     name: Build for ${{ matrix.targetPlatform }}
     runs-on: ubuntu-latest
+    outputs:
+      project_version: ${{ steps.version.outputs.value }}
     strategy:
       fail-fast: false
       matrix:
@@ -30,6 +38,30 @@ jobs:
         uses: actions/checkout@v4
         with:
           lfs: true
+
+      - name: Resolve build version
+        id: version
+        shell: bash
+        env:
+          PACKAGE_VERSION: ${{ inputs.package_version }}
+        run: |
+          set -euo pipefail
+          version=$(awk '$1 == "bundleVersion:" { print $2 }' ProjectSettings/ProjectSettings.asset)
+          versioning=None
+          if [[ -n "$PACKAGE_VERSION" ]]; then
+            if [[ ! "$PACKAGE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo '::error::Enter a package version such as 1.0.1.'
+              exit 1
+            fi
+            version=$PACKAGE_VERSION
+            versioning=Custom
+          fi
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+            echo '::error::Set Player Settings > Version to a numeric version such as 1.0 or 1.0.1.'
+            exit 1
+          fi
+          echo "value=$version" >> "$GITHUB_OUTPUT"
+          echo "strategy=$versioning" >> "$GITHUB_OUTPUT"
 
       - name: Cache Unity Library
         uses: actions/cache@v4
@@ -49,6 +81,9 @@ jobs:
         with:
           unityVersion: 6000.3.8f1
           targetPlatform: ${{ matrix.targetPlatform }}
+          buildName: ProjectBB
+          versioning: ${{ steps.version.outputs.strategy }}
+          version: ${{ steps.version.outputs.value }}
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
