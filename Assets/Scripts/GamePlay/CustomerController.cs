@@ -304,12 +304,11 @@ namespace GamePlay
             _blockedTimer = 0f;
             _ignoreAvoidanceTimer = 0f;
 
-            if (!CustomerPathfinder.TryFindPath(transform.position, destination, null, _path))
+            if (!TilePathfinder.TryFindPath(transform.position, destination, null, _path))
             {
-                // 바닥 영역 밖이거나 길이 막혀 있으면 직선으로 간다.
-                Debug.LogWarning($"[Customer] {name}: 경로를 찾지 못해 직선으로 이동합니다.", this);
+                Debug.LogWarning($"[Customer] {name}: 격자 경로를 찾지 못해 축을 따라 이동합니다.", this);
                 _path.Clear();
-                _path.Add(destination);
+                TilePathfinder.AddCardinalSegment(transform.position, destination, _path);
             }
 
             _isMoving = true;
@@ -421,7 +420,7 @@ namespace GamePlay
             _tempBlocked.Add(blockerCell);
 
             // 돌아갈 길이 없으면 경로를 그대로 두고 계속 기다린다.
-            if (CustomerPathfinder.TryFindPath(transform.position, _destination, _tempBlocked, _detourBuffer))
+            if (TilePathfinder.TryFindPath(transform.position, _destination, _tempBlocked, _detourBuffer))
             {
                 _path.Clear();
                 _path.AddRange(_detourBuffer);

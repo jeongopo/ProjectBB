@@ -198,6 +198,7 @@ internal sealed class StoryEventEditor : Editor
             case EventStepKind.Move:
                 DrawSceneBinding(step.FindPropertyRelative("_targetId"), "이동 대상");
                 DrawSceneBinding(step.FindPropertyRelative("_destinationId"), "목적지");
+                EditorGUILayout.PropertyField(step.FindPropertyRelative("_followTilePath"), new GUIContent("타일 경로 따라 이동"));
                 DrawFields(step, "_offset", "_duration");
                 break;
             case EventStepKind.FocusCamera:
@@ -382,6 +383,7 @@ internal sealed class StoryEventEditor : Editor
         step.FindPropertyRelative("_expression").enumValueIndex = (int)StoryExpression.Inherit;
         step.FindPropertyRelative("_options").ClearArray();
         step.FindPropertyRelative("_offset").vector3Value = Vector3.zero;
+        step.FindPropertyRelative("_followTilePath").boolValue = false;
         step.FindPropertyRelative("_useWorldPosition").boolValue = false;
         step.FindPropertyRelative("_worldPosition").vector2Value = Vector2.zero;
         step.FindPropertyRelative("_duration").floatValue = 0.65f;

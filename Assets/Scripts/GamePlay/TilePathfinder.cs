@@ -7,15 +7,13 @@ namespace GamePlay
     /// 가구 점유 칸을 피해 가는 격자 A* 경로 탐색. 칸 수가 작아서 열린 목록은 선형 탐색을 쓰고,
     /// 호출마다 같은 버퍼를 재사용해 할당을 줄인다.
     /// </summary>
-    public static class CustomerPathfinder
+    public static class TilePathfinder
     {
-        private const float DiagonalCost = 1.41421356f;
         private const int SearchPadding = 8;
 
         private static readonly Vector3Int[] Directions =
         {
             new Vector3Int(1, 0, 0), new Vector3Int(-1, 0, 0), new Vector3Int(0, 1, 0), new Vector3Int(0, -1, 0),
-            new Vector3Int(1, 1, 0), new Vector3Int(1, -1, 0), new Vector3Int(-1, 1, 0), new Vector3Int(-1, -1, 0),
         };
 
         private static readonly Dictionary<Vector3Int, float> GCosts = new Dictionary<Vector3Int, float>();
@@ -43,7 +41,7 @@ namespace GamePlay
             Vector3Int goal = ToCell(grid, to);
             if (start == goal)
             {
-                result.Add(to);
+                AddCardinalSegment(from, to, result);
                 return true;
             }
 
@@ -77,7 +75,7 @@ namespace GamePlay
 
                 if (current == goal)
                 {
-                    BuildResult(grid, start, goal, from.z, to, result);
+                    BuildResult(grid, start, goal, from, to, result);
                     return true;
                 }
 
@@ -103,19 +101,7 @@ namespace GamePlay
                     continue;
                 }
 
-                bool diagonal = direction.x != 0 && direction.y != 0;
-                if (diagonal)
-                {
-                    // 모서리를 비스듬히 가로지르면 가구를 스치므로, 양옆 칸이 모두 비어 있을 때만 허용한다.
-                    Vector3Int sideX = current + new Vector3Int(direction.x, 0, 0);
-                    Vector3Int sideY = current + new Vector3Int(0, direction.y, 0);
-                    if (!IsPassable(placement, sideX, goal, extraBlocked) || !IsPassable(placement, sideY, goal, extraBlocked))
-                    {
-                        continue;
-                    }
-                }
-
-                float cost = GCosts[current] + (diagonal ? DiagonalCost : 1f);
+                float cost = GCosts[current] + 1f;
                 if (GCosts.TryGetValue(next, out float existing) && cost >= existing)
                 {
                     continue;
@@ -140,7 +126,7 @@ namespace GamePlay
             return placement.IsWalkable(cell) && (extraBlocked == null || !extraBlocked.Contains(cell));
         }
 
-        private static void BuildResult(Grid grid, Vector3Int start, Vector3Int goal, float z, Vector3 destination, List<Vector3> result)
+        private static void BuildResult(Grid grid, Vector3Int start, Vector3Int goal, Vector3 origin, Vector3 destination, List<Vector3> result)
         {
             CellPath.Clear();
             Vector3Int cell = goal;
@@ -150,13 +136,37 @@ namespace GamePlay
                 cell = Parents[cell];
             }
 
-            for (int i = CellPath.Count - 1; i >= 1; i--)
+            Vector3 previous = origin;
+            Vector3Int previousCell = start;
+            for (int i = CellPath.Count - 1; i >= 0; i--)
             {
-                Vector3 center = grid.GetCellCenterWorld(CellPath[i]);
-                result.Add(new Vector3(center.x, center.y, z));
+                Vector3Int nextCell = CellPath[i];
+                Vector3 center = grid.GetCellCenterWorld(nextCell);
+                Vector3 next = new Vector3(center.x, center.y, origin.z);
+
+                // 칸 경계를 넘기 전에 현재 칸 안에서 이동 축을 맞춘다.
+                AddCardinalSegment(previous, next, result, horizontalFirst: previousCell.x == nextCell.x);
+                previous = next;
+                previousCell = nextCell;
             }
 
-            result.Add(destination);
+            AddCardinalSegment(previous, destination, result);
+        }
+
+        internal static void AddCardinalSegment(Vector3 from, Vector3 to, List<Vector3> result, bool horizontalFirst = true)
+        {
+            if (from.x != to.x && from.y != to.y)
+            {
+                Vector3 corner = horizontalFirst
+                    ? new Vector3(to.x, from.y, from.z)
+                    : new Vector3(from.x, to.y, from.z);
+                result.Add(corner);
+            }
+
+            if (result.Count == 0 || result[result.Count - 1] != to)
+            {
+                result.Add(to);
+            }
         }
 
         private static Vector3Int ToCell(Grid grid, Vector3 position)
@@ -170,7 +180,7 @@ namespace GamePlay
         {
             int dx = Mathf.Abs(a.x - b.x);
             int dy = Mathf.Abs(a.y - b.y);
-            return dx + dy + (DiagonalCost - 2f) * Mathf.Min(dx, dy);
+            return dx + dy;
         }
     }
 }

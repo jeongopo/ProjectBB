@@ -23,6 +23,7 @@ namespace GamePlay
         private readonly List<EventChoiceResult> _choices = new List<EventChoiceResult>();
         private readonly Dictionary<string, string> _currentChoices = new Dictionary<string, string>();
         private readonly Dictionary<Transform, Vector3> _positions = new Dictionary<Transform, Vector3>();
+        private readonly List<Vector3> _tilePath = new List<Vector3>();
         private DialoguePanel _panel;
         private InputManager _input;
         private GameSession _session;
@@ -404,7 +405,14 @@ namespace GamePlay
                         }
                         _positions.TryAdd(actor, actor.position);
                         Vector3 position = destination != null ? destination.position : actor.position;
-                        BeginTween(actor, position + step.Offset, Mathf.Max(0.01f, step.Duration), false);
+                        if (step.FollowTilePath)
+                        {
+                            BeginTileMove(actor, position + step.Offset, Mathf.Max(0.01f, step.Duration));
+                        }
+                        else
+                        {
+                            BeginTween(actor, position + step.Offset, Mathf.Max(0.01f, step.Duration), false);
+                        }
                         return;
                     case EventStepKind.FocusCamera:
                         Transform focusTarget = FindTarget(step.TargetId);
@@ -515,9 +523,55 @@ namespace GamePlay
             Advance();
         }
 
+        private void BeginTileMove(Transform target, Vector3 destination, float duration)
+        {
+            Vector3 origin = target.position;
+            if (!TilePathfinder.TryFindPath(origin, destination, null, _tilePath))
+            {
+                Debug.LogWarning($"이벤트 {_active.Id}의 {_step} 단계에서 {target.name}의 타일 경로를 찾지 못했습니다.", this);
+                _panel.Close();
+                return;
+            }
+
+            float length = 0f;
+            Vector3 previous = origin;
+            foreach (Vector3 waypoint in _tilePath)
+            {
+                length += Vector3.Distance(previous, waypoint);
+                previous = waypoint;
+            }
+
+            Sequence movement = DOTween.Sequence();
+            bool hasBody = target.TryGetComponent(out Rigidbody2D body);
+            if (hasBody)
+            {
+                movement.SetUpdate(UpdateType.Fixed);
+            }
+
+            if (length <= 0f)
+            {
+                movement.AppendInterval(duration);
+            }
+            else
+            {
+                previous = origin;
+                foreach (Vector3 waypoint in _tilePath)
+                {
+                    float segmentDuration = duration * (Vector3.Distance(previous, waypoint) / length);
+                    if (segmentDuration > 0f)
+                    {
+                        Tween segment = hasBody ? body.DOMove(waypoint, segmentDuration) : target.DOMove(waypoint, segmentDuration);
+                        movement.Append(segment.SetEase(Ease.Linear));
+                    }
+                    previous = waypoint;
+                }
+            }
+
+            PlayMovement(target, movement);
+        }
+
         private void BeginTween(Transform target, Vector3 destination, float duration, bool local)
         {
-            _panel.WaitForEvent();
             Tween tween;
             if (local)
             {
@@ -531,6 +585,12 @@ namespace GamePlay
             {
                 tween = target.DOMove(destination, duration);
             }
+            PlayMovement(target, tween);
+        }
+
+        private void PlayMovement(Transform target, Tween tween)
+        {
+            _panel.WaitForEvent();
             _tween = tween.SetEase(Ease.InOutSine).SetLink(target.gameObject).OnComplete(() =>
             {
                 _tween = null;

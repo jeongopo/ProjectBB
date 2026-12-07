@@ -71,6 +71,7 @@ namespace GamePlay
         [SerializeField] private EventChoice[] _options;
         [SerializeField] private string _targetId;
         [SerializeField] private string _destinationId;
+        [SerializeField] private bool _followTilePath;
         [SerializeField] private Vector3 _offset;
         [SerializeField] private bool _useWorldPosition;
         [SerializeField] private Vector2 _worldPosition;
@@ -87,6 +88,7 @@ namespace GamePlay
         internal EventChoice[] Options => _options;
         internal string TargetId => _targetId;
         internal string DestinationId => _destinationId;
+        internal bool FollowTilePath => _followTilePath;
         internal Vector3 Offset => _offset;
         internal bool UseWorldPosition => _useWorldPosition;
         internal Vector2 WorldPosition => _worldPosition;
