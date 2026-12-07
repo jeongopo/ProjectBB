@@ -1,0 +1,54 @@
+name: PC Package
+
+on:
+  workflow_run:
+    workflows: [Unity Build]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  actions: read
+
+jobs:
+  package:
+    name: Package Windows x64 player
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download the successful Windows build
+        uses: actions/download-artifact@v4
+        with:
+          name: Build-StandaloneWindows64
+          path: windows-build
+          github-token: ${{ github.token }}
+          run-id: ${{ github.event.workflow_run.id }}
+
+      - name: Create Windows package
+        id: archive
+        shell: bash
+        working-directory: windows-build
+        env:
+          BUILD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$(find . -type d -name '*_Data' -print -quit)" || -z "$(find . -type f -name '*.exe' -print -quit)" ]]; then
+            echo '::error::The Windows build is missing the player executable or its data directory.'
+            exit 1
+          fi
+
+          package_name="ProjectBB-Windows-x64-${BUILD_SHA:0:8}"
+          zip -q -r "../${package_name}.zip" .
+          echo "name=$package_name" >> "$GITHUB_OUTPUT"
+
+      - name: Upload Windows package
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.archive.outputs.name }}
+          path: ${{ steps.archive.outputs.name }}.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
