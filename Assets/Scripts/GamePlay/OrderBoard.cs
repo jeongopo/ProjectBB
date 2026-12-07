@@ -55,6 +55,10 @@ namespace GamePlay
         {
             _dataManager = FindFirstObjectByType<DataManager>();
             _inventory = FindFirstObjectByType<InventoryManager>();
+            if (_inventory != null)
+            {
+                _inventory.OnQuantityChanged += RefreshDishAvailability;
+            }
             _player = FindFirstObjectByType<MainCharacter>();
             _supplyShelf = FindFirstObjectByType<SupplyShelf>();
             if (!TryGetComponent(out _serveFeedback))
@@ -73,19 +77,60 @@ namespace GamePlay
             }
         }
 
-        public CustomerOrder IssueOrder(CustomerController customer)
+        private void OnDestroy()
         {
-            DataStorage.Recipe_Combine recipe = PickRecipe();
+            if (_inventory != null)
+            {
+                _inventory.OnQuantityChanged -= RefreshDishAvailability;
+            }
+        }
+
+        private void RefreshDishAvailability(string itemId)
+        {
+            foreach (CustomerOrder order in _orders)
+            {
+                string dishId = order.Recipe.PRODUCT_DISH_ID;
+                if (itemId == null || itemId == dishId)
+                {
+                    order.PlatingOrder.servable = _inventory.GetCount(dishId) > 0;
+                }
+            }
+        }
+
+        public CustomerOrder IssueOrder(CustomerController customer, string recipeId = null)
+        {
+            if (TryGetOrder(customer, out CustomerOrder existing))
+            {
+                return existing;
+            }
+
+            DataStorage.Recipe_Combine recipe;
+            if (string.IsNullOrEmpty(recipeId))
+            {
+                recipe = PickRecipe();
+            }
+            else
+            {
+                var recipes = _dataManager?.dataStorage?.Recipe_CombineData;
+                recipe = recipes != null && recipes.TryGetValue(recipeId, out var selected) ? selected : null;
+            }
             if (recipe == null)
             {
                 return null;
             }
 
             PlatingRecipe platingRecipe = PlatingRecipe.FromRecipeRow(recipe, _timeLimit, _mistakePenalty);
+            if (!platingRecipe.ApplySettings(_dataManager?.dataStorage))
+            {
+                Debug.LogError($"OrderBoard: Invalid or missing plating settings for '{recipe.NAME}'.");
+                return null;
+            }
+
             CustomerOrder order = new CustomerOrder(customer, recipe, new PlatingOrder(platingRecipe));
 
             _orders.Add(order);
             _platingOrders.Add(order.PlatingOrder);
+            order.PlatingOrder.servable = _inventory != null && _inventory.GetCount(recipe.PRODUCT_DISH_ID) > 0;
             if (_dayStats != null)
             {
                 _dayStats.RecordOrdered();
@@ -101,23 +146,33 @@ namespace GamePlay
             return order != null;
         }
 
+        internal CustomerController GetCustomer(PlatingOrder platingOrder)
+        {
+            foreach (CustomerOrder order in _orders)
+            {
+                if (ReferenceEquals(order.PlatingOrder, platingOrder))
+                {
+                    return order.Customer;
+                }
+            }
+
+            return null;
+        }
+
         /// <summary>
         /// 완성된 요리를 인벤토리에서 꺼내 손님에게 서빙하고 요리 가격을 골드로 받는다.
         /// </summary>
-        public ServeResult TryServe(CustomerController customer)
+        public ServeResult TryServe(CustomerController customer, int? preferredGrade = null)
         {
             if (!TryGetOrder(customer, out CustomerOrder order))
             {
                 return ServeResult.NoOrder;
             }
 
-            if (!order.PlatingOrder.servable)
-            {
-                return ServeResult.NotCooked;
-            }
-
-            // 담기가 요리를 등급 0으로 인벤토리에 넣는다.
-            if (_inventory == null || !_inventory.RemoveItem(order.Recipe.PRODUCT_DISH_ID, 0, 1))
+            string dishId = order.Recipe.PRODUCT_DISH_ID;
+            List<int> grades = preferredGrade.HasValue ? null : _inventory?.GetOwnedGrades(dishId);
+            if (_inventory == null || (!preferredGrade.HasValue && (grades == null || grades.Count == 0)) ||
+                !_inventory.RemoveItem(dishId, preferredGrade ?? grades[0]))
             {
                 return ServeResult.NoDish;
             }

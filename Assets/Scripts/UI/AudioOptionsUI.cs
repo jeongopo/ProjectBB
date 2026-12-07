@@ -16,6 +16,8 @@ public sealed class AudioOptionsUI : MonoBehaviour
     private static readonly Color GaugeFill = new Color32(193, 122, 61, 255);
     private static readonly Color GaugeThumb = new Color32(246, 184, 105, 255);
     private InputManager _input;
+    private DialoguePanel _dialogue;
+    private InputState _previousInputState;
     private Dictionary<string, DataStorage.BBString> _strings;
     private TMP_FontAsset _font;
     private Sprite _buttonSprite;
@@ -32,6 +34,7 @@ public sealed class AudioOptionsUI : MonoBehaviour
     internal void Initialize(InputManager input)
     {
         _input = input;
+        _dialogue = FindFirstObjectByType<DialoguePanel>(FindObjectsInactive.Include);
         _strings = DataManager.LoadDefineData<DataStorage.BBString>("BBString");
         _font = Resources.Load<TMP_FontAsset>("Art/Font/PFStartDust 3");
         _buttonSprite = LoadSprite("UI_Button_Normal");
@@ -90,7 +93,7 @@ public sealed class AudioOptionsUI : MonoBehaviour
 
     private void UpdateOpenButton()
     {
-        bool canOpen = !_isOpen && (_input == null || _input.CurrentInputState == InputState.Default);
+        bool canOpen = !_isOpen && (_input == null || _input.CanOpenOptions);
         if (_openButton.gameObject.activeSelf != canOpen)
         {
             _openButton.gameObject.SetActive(canOpen);
@@ -99,12 +102,13 @@ public sealed class AudioOptionsUI : MonoBehaviour
 
     private void Open()
     {
-        if (_isOpen || (_input != null && _input.CurrentInputState != InputState.Default))
+        if (_isOpen || (_input != null && !_input.CanOpenOptions))
         {
             return;
         }
 
         _isOpen = true;
+        _previousInputState = _input != null ? _input.CurrentInputState : InputState.Default;
         _previousTimeScale = Time.timeScale;
         Time.timeScale = 0f;
         _input?.SwitchInputState(InputState.UI);
@@ -141,7 +145,10 @@ public sealed class AudioOptionsUI : MonoBehaviour
         Time.timeScale = _previousTimeScale;
         if (_input != null && _input.CurrentInputState == InputState.UI)
         {
-            _input.SwitchInputState(InputState.Default);
+            InputState restore = _previousInputState == InputState.Dialogue && (_dialogue == null || !_dialogue.IsModal)
+                ? InputState.Default
+                : _previousInputState;
+            _input.SwitchInputState(restore);
         }
 
         EventSystem.current?.SetSelectedGameObject(null);

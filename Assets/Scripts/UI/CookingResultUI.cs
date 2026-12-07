@@ -10,7 +10,7 @@ public sealed class CookingResultUI : MonoBehaviour
     [SerializeField] private Image _gradeIcon;
     [SerializeField] private Sprite _dishFallback;
 
-    internal void Show(DataStorage data, string itemId, string fallbackName, Sprite grade)
+    internal void Show(DataStorage data, string itemId, string fallbackName, Sprite grade, int? stars = null)
     {
         string name = fallbackName;
         Sprite sprite = ItemIcon.ResolveIcon(data, itemId);
@@ -22,6 +22,10 @@ public sealed class CookingResultUI : MonoBehaviour
 
         _title.text = data.GetBBStringText("STR_Cooking_Complete");
         _itemName.text = string.IsNullOrEmpty(name) ? itemId : name;
+        if (stars.HasValue)
+        {
+            _itemName.text += $"  ★ {stars.Value}";
+        }
         _itemIcon.sprite = sprite != null ? sprite : _dishFallback;
         _itemIcon.enabled = _itemIcon.sprite != null;
         _gradeIcon.sprite = grade;

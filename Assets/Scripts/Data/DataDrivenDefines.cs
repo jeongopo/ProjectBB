@@ -15,6 +15,7 @@ public class DataStorage
 	public Dictionary<string,Item> ItemData;
 	public Dictionary<string,Minigame_Boiling> Minigame_BoilingData;
 	public Dictionary<string,Minigame_Cutting> Minigame_CuttingData;
+	public Dictionary<string,Minigame_Plating> Minigame_PlatingData;
 	public Dictionary<string,Recipe_Combine> Recipe_CombineData;
 	public Dictionary<string,Recipe_Interaction> Recipe_InteractionData;
 	public Dictionary<string,TestCustomer> TestCustomerData;
@@ -30,6 +31,7 @@ public class DataStorage
 		ItemData = DataManager.LoadDefineData<Item>("Item");
 		Minigame_BoilingData = DataManager.LoadDefineData<Minigame_Boiling>("Minigame_Boiling");
 		Minigame_CuttingData = DataManager.LoadDefineData<Minigame_Cutting>("Minigame_Cutting");
+		Minigame_PlatingData = DataManager.LoadDefineData<Minigame_Plating>("Minigame_Plating");
 		Recipe_CombineData = DataManager.LoadDefineData<Recipe_Combine>("Recipe_Combine");
 		Recipe_InteractionData = DataManager.LoadDefineData<Recipe_Interaction>("Recipe_Interaction");
 		TestCustomerData = DataManager.LoadDefineData<TestCustomer>("TestCustomer");
@@ -96,6 +98,16 @@ public class DataStorage
 			public float CUTTING_INTERVAL;
 			public int CUTTING_ACCELERATION;
 			public int[] CUTTING_RANGE;
+	}
+	public class Minigame_Plating
+	{
+			public string ID;
+			public string NAME;
+			public int TIME_LIMIT;
+			public int DECAY_INTERVAL;
+			public int MISTAKE_PENALTY;
+			public int DIFFICULTY;
+			public int DISH_SLOT;
 	}
 	public class Recipe_Combine
 	{
