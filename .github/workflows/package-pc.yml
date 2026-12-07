@@ -1,21 +1,24 @@
 name: PC Package
 
 on:
-  workflow_run:
-    workflows: [Unity Build]
-    types: [completed]
-    branches: [main]
+  workflow_dispatch: {}
 
 permissions:
-  actions: read
+  contents: read
 
 jobs:
+  build:
+    name: Build main for Windows x64
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/build.yml
+    secrets:
+      UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+      UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+      UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+
   package:
     name: Package Windows x64 player
-    if: >-
-      github.event.workflow_run.conclusion == 'success' &&
-      github.event.workflow_run.head_repository.full_name == github.repository &&
-      (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch')
+    needs: build
     runs-on: ubuntu-latest
 
     steps:
@@ -24,15 +27,13 @@ jobs:
         with:
           name: Build-StandaloneWindows64
           path: windows-build
-          github-token: ${{ github.token }}
-          run-id: ${{ github.event.workflow_run.id }}
 
       - name: Create Windows package
         id: archive
         shell: bash
         working-directory: windows-build
         env:
-          BUILD_SHA: ${{ github.event.workflow_run.head_sha }}
+          BUILD_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
           if [[ -z "$(find . -type d -name '*_Data' -print -quit)" || -z "$(find . -type f -name '*.exe' -print -quit)" ]]; then
