@@ -57,6 +57,7 @@ namespace GamePlay
         private int _lastMinute;
         private Vector3 _baseScale;
         private RegularGuestSchedule _regular;
+        private RandomGuestAppearance _appearance;
 
         public CustomerState State { get; private set; }
         public string CustomerId { get; private set; }
@@ -91,14 +92,29 @@ namespace GamePlay
 
         private void Update()
         {
+            Vector3 previous = transform.position;
             if (_isMoving)
             {
                 FollowPath();
+            }
+
+            if (_appearance != null)
+            {
+                _appearance.Tick(transform.position - previous, State == CustomerState.Seated || State == CustomerState.Eating);
             }
         }
 
         public void Init(DataStorage.Customer data, CustomerSeat seat, Vector3 exitPosition, GameClock clock, OrderBoard orderBoard)
         {
+            if (_appearance == null && InteractionVisuals.Length > 0)
+            {
+                _appearance = RandomGuestAppearance.Create(InteractionVisuals[0]);
+                if (_appearance != null)
+                {
+                    RefreshInteractionVisuals();
+                }
+            }
+
             _maxPatienceMinutes = Mathf.Max(1, data.PATIENCE_MINUTES);
             _remainingPatienceMinutes = _maxPatienceMinutes;
             BeginVisit(data.ID, seat, exitPosition, clock, orderBoard, false);

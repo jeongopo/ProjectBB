@@ -28,7 +28,7 @@ namespace Interaction
         protected virtual void Awake()
         {
             TryGetComponent(out _bodyCollider);
-            InteractionVisuals = GetComponentsInChildren<SpriteRenderer>(true);
+            RefreshInteractionVisuals();
 
             var child = new GameObject("InteractionRange");
             child.transform.SetParent(transform, false);
@@ -49,6 +49,11 @@ namespace Interaction
 
             var forwarder = child.AddComponent<TriggerForwarder>();
             forwarder.Init(this);
+        }
+
+        protected void RefreshInteractionVisuals()
+        {
+            InteractionVisuals = GetComponentsInChildren<SpriteRenderer>(true);
         }
 
         internal void HandleTriggerEnter(Collider2D other)
